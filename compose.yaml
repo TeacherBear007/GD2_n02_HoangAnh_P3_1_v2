@@ -1,0 +1,78 @@
+# Project: ai5gd2n02 | Host port được giao: 18082 (frontend), 18088 (backend) | Thư mục: /srv/ai5_gd2/n02_hoanganh
+name: ai5gd2n02
+
+services:
+  # Frontend: Nginx trong container, CHỈ phục vụ file tĩnh React (build bằng Vite)
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: https://${DOMAIN:?Thiếu DOMAIN trong .env}
+    image: watchstore-web:latest
+    restart: unless-stopped
+    ports:
+      # Cổng host cho frontend, chỉ bind 127.0.0.1 (Nginx host sẽ proxy vào đây)
+      - "127.0.0.1:18082:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # App / API (Node + Express)
+  backend:
+    build: ./backend
+    image: watchstore-api:latest
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      # Cổng host cho backend (API), chỉ bind 127.0.0.1 (Nginx host proxy /api và /uploads vào đây)
+      - "127.0.0.1:18088:5000"
+    environment:
+      NODE_ENV: production
+      PORT: "5000"
+      TRUST_PROXY: "1"
+      # Kết nối DB bằng TÊN SERVICE "mongo", không dùng host port
+      MONGO_URI: mongodb://${MONGO_USER:?Thiếu MONGO_USER}:${MONGO_PASSWORD:?Thiếu MONGO_PASSWORD}@mongo:27017/${MONGO_DB:-watchstore}?authSource=admin
+      JWT_SECRET: ${JWT_SECRET:?Thiếu JWT_SECRET}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      BACKEND_URL: https://${DOMAIN}
+      FRONTEND_URL: https://${DOMAIN}
+      API_BASE: /api
+      VNP_URL: ${VNP_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+      VNP_TMN_CODE: ${VNP_TMN_CODE:-}
+      VNP_HASH_SECRET: ${VNP_HASH_SECRET:-}
+      VNP_RETURN_URL: https://${DOMAIN}/api/payment/vnpay-return
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    volumes:
+      - uploads_data:/app/uploads
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5000/api/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # Database (KHÔNG publish port ra ngoài)
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:?Thiếu MONGO_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Thiếu MONGO_PASSWORD}
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "echo 'db.adminCommand(\"ping\").ok' | mongosh --quiet | grep -q 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+# Named volume: dữ liệu DB + ảnh upload không mất khi recreate container
+volumes:
+  mongo_data:
+  uploads_data:

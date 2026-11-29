@@ -1,0 +1,91 @@
+name: CI-CD watchstore
+
+# Trigger: push main -> build/test + deploy | PR vào main -> chỉ build/test | chạy tay
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOMAIN: hoanganhproj2.hoanganhplus01.io.vn
+  APP_DIR: /srv/ai5_gd2/n02_hoanganh
+
+jobs:
+  # ---------- CI: build + test ----------
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tạo .env giả lập cho CI (giá trị mẫu, không phải secret thật)
+        run: cp .env.example .env
+
+      - name: Kiểm tra cú pháp compose
+        run: docker compose config -q
+
+      - name: Build image và chạy cả stack
+        run: docker compose up -d --build --wait --wait-timeout 180
+
+      - name: Test backend (18088) /api/health, /api/db-check và frontend (18082)
+        run: |
+          curl -fsS http://127.0.0.1:18088/api/health
+          echo
+          curl -fsS http://127.0.0.1:18088/api/db-check
+          echo
+          curl -fsS http://127.0.0.1:18082/healthz
+
+      - name: In log nếu lỗi
+        if: failure()
+        run: docker compose logs --tail=80
+
+      - name: Dọn dẹp
+        if: always()
+        run: docker compose down -v
+
+  # ---------- CD: deploy lên server (chỉ khi push main / chạy tay) ----------
+  deploy:
+    needs: build-test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # Không cho 2 lần deploy chạy chồng nhau
+    concurrency:
+      group: deploy-ai5gd2n02
+      cancel-in-progress: false
+    env:
+      SERVER_HOST: ${{ secrets.SERVER_HOST }}
+      SERVER_USER: ${{ secrets.SERVER_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cấu hình SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$SERVER_HOST" >> ~/.ssh/known_hosts
+
+      - name: Đẩy source lên server (giữ nguyên .env trên server)
+        run: |
+          rsync -az --delete \
+            --exclude='.git' --exclude='.github' --exclude='.env' --exclude='evidence' \
+            ./ "$SERVER_USER@$SERVER_HOST:$APP_DIR/"
+
+      - name: Chuẩn bị server (cài gói, tạo .env, xin SSL bằng certbot; chạy lại an toàn)
+        env:
+          CERTBOT_EMAIL: ${{ secrets.CERTBOT_EMAIL }}
+        run: |
+          # Chạy setup-server.sh trên server: cài nginx/certbot/docker nếu thiếu,
+          # tạo .env (mật khẩu sinh ngẫu nhiên) nếu chưa có, rồi certbot --nginx tự xin chứng chỉ.
+          # Đã có sẵn thì tự bỏ qua. APP_DIR/DOMAIN/CERTBOT_EMAIL được mở rộng ở phía runner.
+          ssh "$SERVER_USER@$SERVER_HOST" "cd $APP_DIR && SUDO=''; [ \$(id -u) -eq 0 ] || SUDO='sudo -n'; \$SUDO env EMAIL='$CERTBOT_EMAIL' DEPLOY_USER='$SERVER_USER' DOMAIN='$DOMAIN' APP_DIR='$APP_DIR' bash deploy/scripts/setup-server.sh"
+
+      - name: Deploy (kiểm tra cổng, build, verify, tự rollback nếu lỗi)
+        run: |
+          # shellcheck disable=SC2029  # APP_DIR cố ý được mở rộng ở phía runner
+          ssh "$SERVER_USER@$SERVER_HOST" "cd $APP_DIR && bash deploy/scripts/deploy.sh"
