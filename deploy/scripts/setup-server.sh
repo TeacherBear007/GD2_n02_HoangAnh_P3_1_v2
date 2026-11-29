@@ -57,8 +57,10 @@ fi
 echo "== 5. Nginx host + SSL/TLS (certbot --nginx, cấu hình TLS đầy đủ) =="
 DOMAIN="$DOMAIN" EMAIL="$EMAIL" bash "$HERE/nginx-ssl.sh"
 
-echo "== 6. Kiểm tra gia hạn tự động =="
-certbot renew --dry-run
+echo "== 6. Kiểm tra gia hạn tự động (CHỈ chứng chỉ của dự án này, không đụng chứng chỉ của người khác) =="
+# Server dùng chung: "certbot renew --dry-run" không kèm --cert-name sẽ thử gia hạn cả chứng chỉ của
+# các dự án khác, một dự án khác lỗi là cả script bị đánh đỏ. Chỉ kiểm tra chứng chỉ của mình.
+certbot renew --dry-run --cert-name "$DOMAIN" || echo "Cảnh báo: dry-run gia hạn của $DOMAIN báo lỗi, kiểm tra /var/log/letsencrypt/letsencrypt.log"
 systemctl list-timers 2>/dev/null | grep -i certbot || true
 
 echo
